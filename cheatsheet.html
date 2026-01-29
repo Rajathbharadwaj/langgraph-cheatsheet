@@ -1,0 +1,289 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>LangGraph Cheatsheet</title>
+    <style>
+        body {
+            font-family: 'Fira Code', 'Monaco', monospace;
+            max-width: 850px;
+            margin: 0 auto;
+            padding: 40px 20px;
+            line-height: 1.5;
+            color: #1a1a1a;
+            font-size: 11pt;
+        }
+        h1 { color: #059669; border-bottom: 3px solid #059669; padding-bottom: 10px; }
+        h2 { color: #333; margin-top: 30px; font-size: 14pt; }
+        h3 { color: #555; font-size: 12pt; }
+        code {
+            background: #f0fdf4;
+            padding: 2px 6px;
+            border-radius: 3px;
+            font-size: 10pt;
+        }
+        pre {
+            background: #0f172a;
+            color: #e2e8f0;
+            padding: 15px;
+            border-radius: 8px;
+            overflow-x: auto;
+            font-size: 9pt;
+        }
+        pre code { background: none; padding: 0; color: #e2e8f0; }
+        table { width: 100%; border-collapse: collapse; margin: 20px 0; }
+        th, td { border: 1px solid #ddd; padding: 8px; text-align: left; font-size: 10pt; }
+        th { background: #f0fdf4; }
+        hr { border: none; border-top: 1px solid #ddd; margin: 30px 0; }
+    </style>
+</head>
+<body>
+<h1>LangGraph Cheatsheet</h1>
+<h2>Everything You Need to Build Stateful AI Agents</h2>
+<hr />
+<h2>The Core Concepts</h2>
+<h3>StateGraph</h3>
+<p>The foundation of every LangGraph agent.</p>
+<pre><code class="language-python">from langgraph.graph import StateGraph
+from typing import TypedDict, Annotated
+from langgraph.graph.message import add_messages
+
+class State(TypedDict):
+    messages: Annotated[list, add_messages]
+    context: str
+    step_count: int
+
+graph = StateGraph(State)
+</code></pre>
+<h3>Nodes</h3>
+<p>Functions that transform state.</p>
+<pre><code class="language-python">def thinking_node(state: State) -&gt; State:
+    # Process and return updated state
+    return {&quot;context&quot;: &quot;new context&quot;}
+
+def action_node(state: State) -&gt; State:
+    # Execute action
+    return {&quot;step_count&quot;: state[&quot;step_count&quot;] + 1}
+
+graph.add_node(&quot;think&quot;, thinking_node)
+graph.add_node(&quot;act&quot;, action_node)
+</code></pre>
+<h3>Edges</h3>
+<p>Define the flow between nodes.</p>
+<pre><code class="language-python"># Simple edge
+graph.add_edge(&quot;think&quot;, &quot;act&quot;)
+
+# Conditional edge
+def should_continue(state: State) -&gt; str:
+    if state[&quot;step_count&quot;] &gt;= 10:
+        return &quot;end&quot;
+    return &quot;think&quot;
+
+graph.add_conditional_edges(&quot;act&quot;, should_continue)
+</code></pre>
+<hr />
+<h2>Common Patterns</h2>
+<h3>Tool-Calling Agent</h3>
+<pre><code class="language-python">from langchain_anthropic import ChatAnthropic
+from langgraph.prebuilt import create_react_agent
+
+model = ChatAnthropic(model=&quot;claude-3-5-sonnet-20241022&quot;)
+tools = [search_tool, calculator_tool]
+
+agent = create_react_agent(model, tools)
+result = agent.invoke({&quot;messages&quot;: [(&quot;human&quot;, &quot;What's 2+2?&quot;)]})
+</code></pre>
+<h3>Human-in-the-Loop</h3>
+<pre><code class="language-python">from langgraph.checkpoint.memory import MemorySaver
+
+memory = MemorySaver()
+graph = graph.compile(checkpointer=memory, interrupt_before=[&quot;action&quot;])
+
+# Run until interrupt
+config = {&quot;configurable&quot;: {&quot;thread_id&quot;: &quot;1&quot;}}
+result = graph.invoke(input, config)
+
+# Resume after human approval
+graph.invoke(None, config)  # Continue from checkpoint
+</code></pre>
+<h3>Parallel Execution</h3>
+<pre><code class="language-python">from langgraph.graph import StateGraph
+
+graph.add_node(&quot;search_a&quot;, search_api_a)
+graph.add_node(&quot;search_b&quot;, search_api_b)
+
+# Fan out
+graph.add_edge(START, &quot;search_a&quot;)
+graph.add_edge(START, &quot;search_b&quot;)
+
+# Fan in
+graph.add_edge(&quot;search_a&quot;, &quot;combine&quot;)
+graph.add_edge(&quot;search_b&quot;, &quot;combine&quot;)
+</code></pre>
+<hr />
+<h2>State Management</h2>
+<h3>Reducers</h3>
+<p>How state gets updated when multiple sources write to the same key.</p>
+<pre><code class="language-python">from operator import add
+from typing import Annotated
+
+class State(TypedDict):
+    # Messages get appended
+    messages: Annotated[list, add_messages]
+
+    # Counts get summed
+    api_calls: Annotated[int, add]
+
+    # Last write wins (default)
+    current_step: str
+</code></pre>
+<h3>Persistence</h3>
+<pre><code class="language-python"># In-memory (for testing)
+from langgraph.checkpoint.memory import MemorySaver
+checkpointer = MemorySaver()
+
+# PostgreSQL (for production)
+from langgraph.checkpoint.postgres import PostgresSaver
+checkpointer = PostgresSaver.from_conn_string(&quot;postgresql://...&quot;)
+
+# Compile with persistence
+app = graph.compile(checkpointer=checkpointer)
+
+# Every invoke uses thread_id for continuity
+config = {&quot;configurable&quot;: {&quot;thread_id&quot;: &quot;user-123&quot;}}
+</code></pre>
+<hr />
+<h2>Error Handling</h2>
+<h3>Retry Logic</h3>
+<pre><code class="language-python">from tenacity import retry, stop_after_attempt, wait_exponential
+
+@retry(
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=4, max=10)
+)
+def call_llm(state):
+    return model.invoke(state[&quot;messages&quot;])
+</code></pre>
+<h3>Fallbacks</h3>
+<pre><code class="language-python">def agent_node(state):
+    try:
+        return primary_model.invoke(state)
+    except Exception as e:
+        return fallback_model.invoke(state)
+</code></pre>
+<h3>Max Iterations</h3>
+<pre><code class="language-python">def should_continue(state):
+    if state[&quot;iterations&quot;] &gt; MAX_ITERATIONS:
+        return &quot;summarize&quot;  # Exit gracefully
+    if state[&quot;task_complete&quot;]:
+        return &quot;end&quot;
+    return &quot;continue&quot;
+</code></pre>
+<hr />
+<h2>Subgraphs</h2>
+<h3>Nesting Graphs</h3>
+<pre><code class="language-python"># Define inner graph
+inner_graph = StateGraph(InnerState)
+inner_graph.add_node(...)
+inner_app = inner_graph.compile()
+
+# Use as node in outer graph
+def inner_graph_node(state):
+    result = inner_app.invoke({&quot;inner_input&quot;: state[&quot;input&quot;]})
+    return {&quot;output&quot;: result[&quot;inner_output&quot;]}
+
+outer_graph.add_node(&quot;inner&quot;, inner_graph_node)
+</code></pre>
+<hr />
+<h2>LangGraph Platform</h2>
+<h3>Deployment</h3>
+<pre><code class="language-yaml"># langgraph.json
+{
+  &quot;dependencies&quot;: [&quot;langchain&quot;, &quot;langchain-anthropic&quot;],
+  &quot;graphs&quot;: {
+    &quot;my_agent&quot;: &quot;src/agent/graph.py:graph&quot;
+  }
+}
+</code></pre>
+<h3>Running Locally</h3>
+<pre><code class="language-bash">langgraph dev --port 8123
+</code></pre>
+<h3>API Usage</h3>
+<pre><code class="language-python">from langgraph_sdk import get_client
+
+client = get_client(url=&quot;http://localhost:8123&quot;)
+
+# Create thread
+thread = await client.threads.create()
+
+# Run agent
+result = await client.runs.wait(
+    thread[&quot;thread_id&quot;],
+    &quot;my_agent&quot;,
+    input={&quot;messages&quot;: [{&quot;role&quot;: &quot;human&quot;, &quot;content&quot;: &quot;Hello&quot;}]}
+)
+</code></pre>
+<hr />
+<h2>Quick Reference</h2>
+<table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Code</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Create graph</td>
+<td><code>StateGraph(State)</code></td>
+</tr>
+<tr>
+<td>Add node</td>
+<td><code>graph.add_node("name", func)</code></td>
+</tr>
+<tr>
+<td>Add edge</td>
+<td><code>graph.add_edge("from", "to")</code></td>
+</tr>
+<tr>
+<td>Conditional</td>
+<td><code>graph.add_conditional_edges("from", router_func)</code></td>
+</tr>
+<tr>
+<td>Set entry</td>
+<td><code>graph.set_entry_point("name")</code></td>
+</tr>
+<tr>
+<td>Set end</td>
+<td><code>graph.set_finish_point("name")</code></td>
+</tr>
+<tr>
+<td>Compile</td>
+<td><code>graph.compile()</code></td>
+</tr>
+<tr>
+<td>With memory</td>
+<td><code>graph.compile(checkpointer=memory)</code></td>
+</tr>
+<tr>
+<td>Invoke</td>
+<td><code>app.invoke(input, config)</code></td>
+</tr>
+<tr>
+<td>Stream</td>
+<td><code>for event in app.stream(input):</code></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2>Resources</h2>
+<ul>
+<li>Docs: https://langchain-ai.github.io/langgraph/</li>
+<li>Examples: https://github.com/langchain-ai/langgraph/tree/main/examples</li>
+<li>API Reference: https://langchain-ai.github.io/langgraph/reference/</li>
+</ul>
+<hr />
+<p><em>Copy-paste ready. Build faster.</em></p>
+</body>
+</html>
